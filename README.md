@@ -1,0 +1,1 @@
+# trichoderma-pesticide-compatibility
