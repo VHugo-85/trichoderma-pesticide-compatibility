@@ -1,5 +1,5 @@
 ---
-title: "Compativilidad de *Trichoderma* spp. a diferentes plaguicidas"
+title: "Compatibilidad de *Trichoderma* spp. a diferentes plaguicidas"
 subtitle: "Respuesta en el crecimiento radial y la esporulación de *Trichoderma* a diferentes plaguicidas"
 author: "Víctor Hugo Rodríguez Salguera"
 date: last-modified
@@ -9,7 +9,10 @@ format:
     toc: true
     toc-location: left
     theme: cosmo
+    code-copy: true
     code-fold: true
+    code-tools:
+      source: true
     embed-resources: true
 execute:
   warning: false
@@ -1049,3 +1052,18 @@ ggplot(
 ```
 **Interpretación de resultado segun Kruscal-Wallis:**
 *Las pruebas de Kruskal-Wallis por hora en esporas_germinadas evidencian diferencias estadísticamente significativas entre los cinco tratamientos a las 9 h ($\chi^2 = 41.9$, $p = 1.74 \times 10^{-8}$), 12 h ($\chi^2 = 37.7$, $p = 1.32 \times 10^{-7}$), 15 h ($\chi^2 = 39.1$, $p = 6.52 \times 10^{-8}$) y 18 h ($\chi^2 = 44.4$, $p = 5.27 \times 10^{-9}$), con 4 grados de libertad en todos los casos. Este resultado global confirma que el ingrediente activo influye en la germinación en cada momento evaluado, pero requiere contrastes posteriores frente al testigo para identificar qué tratamientos específicos difieren del control y en qué dirección.*
+
+```{=html}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  // Agrega botón de descargar a cada gráfico
+  document.querySelectorAll(".cell-output-display img").forEach((img, i) => {
+    const link = document.createElement("a");
+    link.textContent = "Descargar gráfico";
+    link.href = img.src;
+    link.download = `grafico_${i + 1}.png`;
+    link.className = "btn btn-sm btn-outline-primary mt-2";
+    img.parentNode.appendChild(link);
+  });
+});
+</script>
