@@ -1,0 +1,1051 @@
+---
+title: "Compativilidad de *Trihoderma* spp. a diferentes plaguicidas"
+subtitle: "Respuesta en el crecimiento radial y la esporulación de Trochoderma a diferentes plaguicidas"
+author: "Víctor Hugo Rodríguez Salguera"
+date: last-modified
+lang: es
+format:
+  html:
+    toc: true
+    toc-location: left
+    theme: cosmo
+    code-fold: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+  echo: true
+  eval: true
+editor: visual
+---
+
+# ANALISIS NO PARAMETRICO PARA LA VARIABLE CRECIMIENTO RADIAL
+
+## 1. LLAMANDO LOS PAQUETES Y DATOS DE CRECIMIENTO RADIAL
+
+```{r}
+#| label: setup-datos
+#| message: false
+#| warning: false
+
+library(readxl)
+library(dplyr)
+library(purrr)
+library(ggplot2)
+library(car)
+library(tidyr)
+library(rstatix)
+library(multcompView)
+library(PMCMRplus)
+
+ruta_archivo <- "C:/Users/LAB. ENTOMOLOGICO/trichoderma-pesticide-compatibility/esporas_germinadas.xlsx"
+
+cr_raw <- read_excel(
+  path  = ruta_archivo,
+  sheet = 1
+)
+
+cr_clean <- cr_raw |>
+  mutate(
+    tiempo = as.numeric(tiempo),
+    cr     = as.numeric(cr),
+    cr_h   = as.numeric(cr_h)
+  ) |>
+  group_by(ingrediente_activo, tiempo) |>
+  slice_head(n = 9) |>
+  mutate(
+    replica            = row_number(),
+    id_unidad          = paste(ingrediente_activo, replica, sep = "_"),
+    ingrediente_activo = factor(
+      ingrediente_activo,
+      levels = c("testigo", "azufre", "glyphosate", "oxamyl", "Cinnamomum_verum")
+    ),
+    tiempo_fac         = factor(tiempo, levels = c(24, 48, 72, 96))
+  ) |>
+  ungroup()
+
+```
+
+
+## 2. CALCULO DE % PICM (Porcentaje de inhibición del crecimeinto micelial)
+
+
+```{r}
+#| label: metricas-descriptivas
+#| message: false
+#| warning: false
+
+media_testigo <- cr_clean |>
+  filter(ingrediente_activo == "testigo") |>
+  group_by(tiempo) |>
+  summarise(cr_testigo = mean(cr, na.rm = TRUE), .groups = "drop")
+
+cr_picm <- cr_clean |>
+  left_join(media_testigo, by = "tiempo") |>
+  mutate(
+    picm = ifelse(cr_testigo > 0, ((cr_testigo - cr) / cr_testigo) * 100, NA_real_)
+  )
+media_testigo
+cr_picm
+
+# 1. Resumir media y error estándar (SE) por tratamiento y tiempo
+resumen_picm <- cr_picm |>
+  filter(ingrediente_activo != "testigo") |>
+  group_by(ingrediente_activo, tiempo) |>
+  summarise(
+    media_picm = mean(picm, na.rm = TRUE),
+    se_picm = sd(picm, na.rm = TRUE) / sqrt(sum(!is.na(picm))),
+    .groups = "drop"
+  )
+
+# 2. Gráfico de barras
+ggplot(
+  resumen_picm,
+  aes(x = factor(tiempo), y = media_picm, fill = ingrediente_activo)
+) +
+  geom_col(position = position_dodge(width = 0.75), width = 0.65) +
+  geom_errorbar(
+    aes(ymin = media_picm - se_picm, ymax = media_picm + se_picm),
+    position = position_dodge(width = 0.75),
+    width = 0.2
+  ) +
+  labs(
+    x = "Tiempo (horas)",
+    y = "Porcentaje de incremento micelial (%)",
+    fill = "Ingrediente activo"
+  ) +
+  theme_classic()
+```
+
+## 3. DIAGNÓSTICO DE LOS SUPUESTOS (diag_tiempos y diag_global)
+
+```{r}
+#| label: diagnostico-supuestos
+#| message: false
+#| warning: false
+
+diag_tiempos <- cr_clean |>
+  group_by(tiempo) |>
+  group_map(~ {
+    mod_t <- aov(cr ~ ingrediente_activo, data = .x)
+    sw_t  <- shapiro.test(residuals(mod_t))
+    lev_t <- leveneTest(cr ~ ingrediente_activo, data = .x, center = median)
+
+    tibble(
+      tiempo      = .y$tiempo,
+      shapiro_W   = round(unname(sw_t$statistic), 4),
+      shapiro_p   = signif(sw_t$p.value, 4),
+      levene_F    = round(lev_t$`F value`[1], 4),
+      levene_p    = signif(lev_t$`Pr(>F)`[1], 4),
+      cumple_todo = (sw_t$p.value > 0.05) & (lev_t$`Pr(>F)`[1] > 0.05)
+    )
+  }) |>
+  list_rbind()
+
+mod_global <- aov(cr ~ ingrediente_activo * tiempo_fac, data = cr_clean)
+sw_global  <- shapiro.test(residuals(mod_global))
+lev_global <- leveneTest(cr ~ ingrediente_activo * tiempo_fac, data = cr_clean, center = median)
+
+diag_global <- tibble(
+  modelo      = "cr ~ ingrediente_activo * tiempo_fac",
+  shapiro_W   = round(unname(sw_global$statistic), 4),
+  shapiro_p   = signif(sw_global$p.value, 4),
+  levene_F    = round(lev_global$`F value`[1], 4),
+  levene_p    = signif(lev_global$`Pr(>F)`[1], 4),
+  cumple_todo = (sw_global$p.value > 0.05) & (lev_global$`Pr(>F)`[1] > 0.05)
+)
+
+diag_tiempos
+diag_global
+
+```
+**Interpretacion del diagnóstico:**
+*Los diagnósticos de supuestos demuestran que el modelo global ($W = 0.814$, $p = 7.20 \times 10^{-14}$; $F = 2.82$, $p = 0.000212$) y todas las evaluaciones horarias incumplen la normalidad de Shapiro-Wilk ($p \le 0.00479$). Asimismo, la prueba de Levene confirma heterocedasticidad a las 48 y 72 horas ($p \le 0.0349$), anulando la validez de un análisis de varianza clásico. En este contexto, aplicar modelos GLM o GLMM resulta inapropiado porque la inflación de ceros y el truncamiento físico en 43 mm generan grupos con varianza nula, provocando problemas de convergencia y estimaciones sesgadas. Por consiguiente, el empleo de pruebas no paramétricas basadas en rangos como Kruskal-Wallis, Friedman y Wilcoxon es indispensable. Estos métodos prescinden de distribuciones paramétricas y manejan con robustez la asimetría extrema.
+*
+
+## 4. RESUMEN DESCRIPTIVO (resumen_desc)
+
+```{r}
+#| label: resumen-no-parametrico
+#| message: false
+#| warning: false
+
+resumen_desc <- cr_clean |>
+  group_by(ingrediente_activo, tiempo_fac) |>
+  summarise(
+    n          = n(),
+    mediana_cr = median(cr, na.rm = TRUE),
+    iqr_cr     = IQR(cr, na.rm = TRUE),
+    q25_cr     = quantile(cr, 0.25, na.rm = TRUE),
+    q75_cr     = quantile(cr, 0.75, na.rm = TRUE),
+    min_cr     = min(cr, na.rm = TRUE),
+    max_cr     = max(cr, na.rm = TRUE),
+    .groups    = "drop"
+  )
+
+resumen_desc
+
+```
+
+
+## 5. COMPARACION GLOBAL POR CADA TIMEPO USANDO KRUSKAL-WALLIS
+
+
+```{r}
+#| label: kruskal-por-tiempo
+#| message: false
+#| warning: false
+
+res_kw_tiempo <- cr_clean |>
+  group_by(tiempo) |>
+  group_map(~ {
+    kw_t <- kruskal.test(cr ~ ingrediente_activo, data = .x)
+
+    tibble(
+      tiempo        = .y$tiempo,
+      kw_chi2       = round(unname(kw_t$statistic), 4),
+      gl            = unname(kw_t$parameter),
+      p_valor       = signif(kw_t$p.value, 4),
+      significativo = kw_t$p.value < 0.05
+    )
+  }) |>
+  list_rbind()
+
+res_kw_tiempo
+
+# Prueba de Dunn por cada tiempo
+dunn_tiempo <- cr_clean |>
+  group_by(tiempo) |>
+  dunn_test(cr ~ ingrediente_activo, p.adjust.method = "bonferroni") |>
+  ungroup()
+
+dunn_tiempo
+
+# Generar letras de agrupamiento (a, b, c) por tiempo
+letras_tiempo <- dunn_tiempo |>
+  group_by(tiempo) |>
+  group_map(~ {
+    # Construir vector nombrado "grupo1-grupo2" con p.adj
+    p_vec <- setNames(.x$p.adj, paste(.x$group1, .x$group2, sep = "-"))
+    letras <- multcompLetters(p_vec, threshold = 0.05)$Letters
+
+    tibble(
+      tiempo = .y$tiempo,
+      ingrediente_activo = names(letras),
+      letra = unname(letras)
+    )
+  }) |>
+  list_rbind()
+
+# Resumen de cr (aquí incluye el testigo automáticamente porque está en cr_clean)
+resumen_cr <- cr_clean |>
+  group_by(tiempo, ingrediente_activo) |>
+  summarise(
+    media = mean(cr, na.rm = TRUE),
+    se = sd(cr, na.rm = TRUE) / sqrt(sum(!is.na(cr))),
+    mediana = median(cr, na.rm = TRUE),
+    q25 = quantile(cr, 0.25, na.rm = TRUE),
+    q75 = quantile(cr, 0.75, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  left_join(letras_tiempo, by = c("tiempo", "ingrediente_activo")) |>
+  mutate(
+    # Posición vertical de la letra (justo encima de la barra de error)
+    y_letra = media + se + 1.5
+  )
+
+# Gráfico de barras agrupadas con letras de Dunn
+ggplot(
+  resumen_cr,
+  aes(x = factor(tiempo), y = media, fill = ingrediente_activo)
+) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_errorbar(
+    aes(ymin = media - se, ymax = media + se),
+    position = position_dodge(width = 0.8),
+    width = 0.2
+  ) +
+  geom_text(
+    aes(y = y_letra, label = letra),
+    position = position_dodge(width = 0.8),
+    vjust = 0,
+    size = 3.8,
+    fontface = "bold"
+  ) +
+  labs(
+    x = "Tiempo (horas)",
+    y = "Crecimiento radial (mm)",
+    fill = "Ingrediente activo",
+    title = "Crecimiento radial por tratamiento en el tiempo",
+    subtitle = "Letras distintas dentro de cada tiempo indican diferencias (Dunn, p < 0.05)"
+  ) +
+  expand_limits(y = max(resumen_cr$y_letra, na.rm = TRUE) * 1.08) +
+  theme_classic() +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "bold")
+  )
+
+
+```
+**Interpretación de resultado segun Kruscal-Wallis:**
+*Las pruebas de Kruskal-Wallis evidencian diferencias estadísticamente significativas entre los cinco tratamientos en las cuatro horas evaluadas (gl = 4, p < 0.00000003). El estadístico chi cuadrado varía desde 40.9 a las 24 h hasta 43.0 a las 96 h, reflejando contrastes consistentes en el crecimiento radial. Esto confirma el efecto global del tratamiento, pero no indica qué grupos difieren del testigo.*
+
+
+## 6. COMPARACION DE CADA TRATAMIENTO vs EL TESTIGO POR HORA: Wilcoxon/
+
+
+```{r}
+#| label: wilcoxon-vs-testigo
+#| message: false
+#| warning: false
+
+tratamientos_activos <- setdiff(levels(cr_clean$ingrediente_activo), "testigo")
+
+comp_vs_testigo <- cr_clean |>
+  group_by(tiempo) |>
+  group_map(~ {
+    datos_hora <- .x
+    vals_testigo <- datos_hora |>
+      filter(ingrediente_activo == "testigo") |>
+      pull(cr)
+
+    map_dfr(tratamientos_activos, function(trat) {
+      vals_trat <- datos_hora |>
+        filter(ingrediente_activo == trat) |>
+        pull(cr)
+
+      wt <- suppressWarnings(
+        wilcox.test(vals_trat, vals_testigo, exact = FALSE)
+      )
+
+      tibble(
+        tiempo          = .y$tiempo,
+        tratamiento     = trat,
+        mediana_trat    = median(vals_trat, na.rm = TRUE),
+        iqr_trat        = IQR(vals_trat, na.rm = TRUE),
+        mediana_testigo = median(vals_testigo, na.rm = TRUE),
+        iqr_testigo     = IQR(vals_testigo, na.rm = TRUE),
+        dif_medianas    = mediana_trat - mediana_testigo,
+        W_stat          = unname(wt$statistic),
+        p_crudo         = wt$p.value
+      )
+    }) |>
+      mutate(
+        p_adj_bh   = p.adjust(p_crudo, method = "BH"),
+        p_adj_holm = p.adjust(p_crudo, method = "holm"),
+        sig_bh     = ifelse(p_adj_bh < 0.05, "Sí", "No")
+      )
+  }) |>
+  list_rbind()
+
+comp_vs_testigo
+
+```
+**Interpretacion de resultado:**
+*Las pruebas de Wilcoxon frente al testigo evidencian un gradiente claro de inhibición del crecimiento radial. Cinnamomum verum permanece en 0 mm en todas las horas, mientras oxamyl y glyphosate reducen el crecimiento en todo el periodo, con mayor avance en glyphosate. Azufre difiere del testigo a las 24 y 48 horas, pierde significancia a las 72 horas y coincide con el control en el tope físico de 43 mm a las 96 horas.*
+
+
+## 7. COMPARACION GLOBAL EN EL TIEMPO DENTRO DE CADA TRATAMIENTO: Friedman
+
+
+```{r}
+#| label: friedman-por-tratamiento
+#| message: false
+#| warning: false
+
+res_friedman <- cr_clean |>
+  group_by(ingrediente_activo) |>
+  group_map(~ {
+    fr_g <- friedman.test(cr ~ tiempo_fac | replica, data = .x)
+
+    tibble(
+      ingrediente_activo = as.character(.y$ingrediente_activo),
+      friedman_chi2      = round(unname(fr_g$statistic), 4),
+      gl                 = unname(fr_g$parameter),
+      p_valor            = signif(fr_g$p.value, 4),
+      significativo      = fr_g$p.value < 0.05
+    )
+  }) |>
+  list_rbind()
+
+res_friedman
+
+# Comparación post-hoc entre tiempos dentro de cada ingrediente_activo
+posthoc_fr <- cr_clean |>
+  group_by(ingrediente_activo) |>
+  wilcox_test(cr ~ tiempo_fac, paired = TRUE, p.adjust.method = "holm") |>
+  ungroup()
+
+# Convertir p.adj en letras por cada ingrediente_activo
+letras_fr <- posthoc_fr |>
+  group_by(ingrediente_activo) |>
+  group_map(~ {
+    p_vec <- setNames(.x$p.adj, paste(.x$group1, .x$group2, sep = "-"))
+    letras <- multcompLetters(p_vec, threshold = 0.05)$Letters
+
+    tibble(
+      ingrediente_activo = as.character(.y$ingrediente_activo),
+      tiempo_fac = names(letras),
+      letra = unname(letras)
+    )
+  }) |>
+  list_rbind()
+
+resumen_fr <- cr_clean |>
+  group_by(ingrediente_activo, tiempo_fac) |>
+  summarise(
+    media = mean(cr, na.rm = TRUE),
+    se = sd(cr, na.rm = TRUE) / sqrt(sum(!is.na(cr))),
+    mediana = median(cr, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  left_join(letras_fr, by = c("ingrediente_activo", "tiempo_fac")) |>
+  mutate(
+    y_letra = media + se + 1.5
+  )
+
+ggplot(
+  resumen_fr,
+  aes(x = tiempo_fac, y = media, group = ingrediente_activo)
+) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.6) +
+  geom_errorbar(
+    aes(ymin = media - se, ymax = media + se),
+    width = 0.15
+  ) +
+  geom_text(
+    aes(y = y_letra, label = letra),
+    vjust = 0,
+    size = 3.6,
+    fontface = "bold"
+  ) +
+  facet_wrap(~ ingrediente_activo, scales = "free_y") +
+  labs(
+    x = "Tiempo",
+    y = "Crecimiento radial (mm)",
+    title = "Evolución temporal del crecimiento radial por ingrediente activo",
+    subtitle = "Letras distintas dentro de cada panel indican diferencias entre tiempos (Wilcoxon pareado, p < 0.05)"
+  ) +
+  expand_limits(y = max(resumen_fr$y_letra, na.rm = TRUE) * 1.1) +
+  theme_classic() +
+  theme(plot.title = element_text(face = "bold"))
+
+# Obtener letras de Nemenyi por cada ingrediente activo
+letras_nemenyi <- cr_clean |>
+  group_by(ingrediente_activo) |>
+  group_map(~ {
+    nem <- frdAllPairsNemenyiTest(cr ~ tiempo_fac | replica, data = .x)
+    mat <- nem$p.value
+
+    # Reconstruir matriz simétrica completa de p-valores
+    grupos <- union(rownames(mat), colnames(mat))
+    m_full <- matrix(
+      1,
+      nrow = length(grupos),
+      ncol = length(grupos),
+      dimnames = list(grupos, grupos)
+    )
+
+    for (r in rownames(mat)) {
+      for (c in colnames(mat)) {
+        if (!is.na(mat[r, c])) {
+          m_full[r, c] <- mat[r, c]
+          m_full[c, r] <- mat[r, c]
+        }
+      }
+    }
+
+    letras <- multcompLetters(m_full, threshold = 0.05)$Letters
+
+    tibble(
+      ingrediente_activo = as.character(.y$ingrediente_activo),
+      tiempo_fac         = names(letras),
+      letra              = unname(letras)
+    )
+  }) |>
+  list_rbind()
+
+# Resumir datos (mediana e IQR, coherentes con Friedman/Nemenyi)
+resumen_nem <- cr_clean |>
+  group_by(ingrediente_activo, tiempo_fac) |>
+  summarise(
+    mediana = median(cr, na.rm = TRUE),
+    q25     = quantile(cr, 0.25, na.rm = TRUE),
+    q75     = quantile(cr, 0.75, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  left_join(letras_nemenyi, by = c("ingrediente_activo", "tiempo_fac")) |>
+  mutate(
+    # Asegurar que tiempo_fac mantenga el orden correcto de horas
+    tiempo_fac = factor(tiempo_fac, levels = sort(unique(as.numeric(as.character(tiempo_fac))))),
+    y_letra    = q75 + 1.5
+  )
+
+# Graficar por paneles (uno por ingrediente activo)
+ggplot(
+  resumen_nem,
+  aes(x = tiempo_fac, y = mediana, group = ingrediente_activo)
+) +
+  geom_line(linewidth = 0.85, color = "#2C3E50") +
+  geom_point(size = 2.8, color = "#2C3E50") +
+  geom_errorbar(
+    aes(ymin = q25, ymax = q75),
+    width = 0.15,
+    color = "#2C3E50"
+  ) +
+  geom_text(
+    aes(y = y_letra, label = letra),
+    vjust = 0,
+    size = 3.8,
+    fontface = "bold"
+  ) +
+  facet_wrap(~ ingrediente_activo, scales = "free_y") +
+  labs(
+    x        = "Tiempo (horas)",
+    y        = "Crecimiento radial - Mediana (mm)",
+    title    = "Crecimiento radial en el tiempo por ingrediente activo",
+    subtitle = "Barras: rango intercuartílico (Q25-Q75). Letras distintas indican diferencias (Nemenyi, p < 0.05)"
+  ) +
+  expand_limits(y = max(resumen_nem$y_letra, na.rm = TRUE) * 1.12) +
+  theme_classic() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    strip.background = element_rect(fill = "gray95", color = NA),
+    strip.text = element_text(face = "bold")
+  )
+
+
+
+
+```
+**Interpretación de resultado:**
+*Las pruebas de Friedman (gl = 3) evidencian cambios estadísticamente significativos en el crecimiento radial a lo largo del tiempo para testigo (chi^2 = 26.5$, p = 7.41e-6), azufre (chi^2 = 27.0, p = 5.89e-6), glyphosate (chi^2 = 27.0, p = 5.89e-6) y oxamyl (chi^2 = 25.9, p = 9.85e-6). Por el contrario, Cinnamomum verum no muestra variación temporal significativa (chi^2 = 6.0, p = 0.112), manteniendo el crecimiento inhibido durante todo el ensayo.*
+
+
+## 8. COMPARACION ENTRE HORAS DENTRO DE CADA TRATAMIENTO: Wilcoxon pareado
+
+
+```{r}
+#| label: wilcoxon-pareado-horas
+#| message: false
+#| warning: false
+
+comp_entre_horas <- cr_clean |>
+  arrange(ingrediente_activo, replica, tiempo) |>
+  group_by(ingrediente_activo) |>
+  group_map(~ {
+    datos_trat <- .x
+    pw <- suppressWarnings(
+      pairwise.wilcox.test(
+        x               = datos_trat$cr,
+        g               = datos_trat$tiempo_fac,
+        paired          = TRUE,
+        p.adjust.method = "BH",
+        exact           = FALSE
+      )
+    )
+
+    as.data.frame(as.table(pw$p.value)) |>
+      filter(!is.na(Freq)) |>
+      transmute(
+        ingrediente_activo = as.character(.y$ingrediente_activo),
+        tiempo_2           = as.character(Var1),
+        tiempo_1           = as.character(Var2),
+        p_adj_bh           = signif(Freq, 4),
+        significativo      = Freq < 0.05
+      )
+  }) |>
+  list_rbind()
+
+comp_entre_horas
+
+```
+**Interpretación de resultado:**
+*Las pruebas pareadas de Wilcoxon ajustadas muestran que testigo, azufre, glyphosate y oxamyl presentan diferencias estadísticamente significativas entre todos los pares de horas evaluados (24, 48, 72 y 96 h; p_adj_bh ≤ 0.0225), evidenciando crecimiento continuo a lo largo del ensayo, con testigo y azufre alcanzando el límite físico de 43 mm. En cambio, Cinnamomum verum no muestra diferencias significativas entre horas (p_adj_bh = 0.3711; par 24–48 h sin variación), reflejando inhibición constante.*
+
+
+## 9. COMPARACION DEL CRECIMIENTO ACUMULADO CADA TRATAMIENTO VS TESTIGO: Kruskal-Walis
+
+
+```{r}
+#| label: wilcoxon-audpc-vs-testigo
+#| message: false
+#| warning: false
+
+
+# Calcular AUDPC por unidad experimental
+audpc_np <- cr_clean |>
+  arrange(ingrediente_activo, replica, tiempo) |>
+  group_by(ingrediente_activo, replica, id_unidad) |>
+  summarise(
+    audpc = sum(((lag(cr) + cr) / 2) * (tiempo - lag(tiempo)), na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Prueba global de Kruskal-Wallis sobre AUDPC
+kw_audpc <- kruskal.test(audpc ~ ingrediente_activo, data = audpc_np)
+kw_audpc
+
+# Comparación post-hoc de Dunn entre todos los tratamientos + letras (a, b, c)
+dunn_audpc <- audpc_np |>
+  dunn_test(audpc ~ ingrediente_activo, p.adjust.method = "holm")
+
+p_vec_audpc <- setNames(
+  dunn_audpc$p.adj,
+  paste(dunn_audpc$group1, dunn_audpc$group2, sep = "-")
+)
+
+letras_audpc <- multcompLetters(p_vec_audpc, threshold = 0.05)$Letters
+
+resumen_audpc <- audpc_np |>
+  group_by(ingrediente_activo) |>
+  summarise(
+    mediana_audpc = median(audpc, na.rm = TRUE),
+    iqr_audpc     = IQR(audpc, na.rm = TRUE),
+    max_cr        = max(cr_clean$cr[cr_clean$ingrediente_activo == cur_group()$ingrediente_activo], na.rm = TRUE),
+    .groups       = "drop"
+  ) |>
+  mutate(
+    letra = letras_audpc[ingrediente_activo],
+    etiqueta_panel = paste0("AUDPC: ", round(mediana_audpc, 0), " (", letra, ")")
+  )
+
+# Preparar curvas en el tiempo ordenadas por AUDPC
+niveles_orden <- resumen_audpc |>
+  arrange(mediana_audpc) |>
+  pull(ingrediente_activo)
+
+curvas_cr <- cr_clean |>
+  group_by(ingrediente_activo, tiempo) |>
+  summarise(
+    media = mean(cr, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  mutate(ingrediente_activo = factor(ingrediente_activo, levels = niveles_orden))
+
+etiquetas_facetas <- resumen_audpc |>
+  mutate(
+    ingrediente_activo = factor(ingrediente_activo, levels = niveles_orden),
+    x_pos = max(curvas_cr$tiempo, na.rm = TRUE) * 0.98,
+    y_pos = max(curvas_cr$media, na.rm = TRUE) * 0.95
+  )
+
+# Graficar curvas, área sombreada y letra de AUDPC en cada panel
+ggplot(curvas_cr, aes(x = tiempo, y = media)) +
+  geom_area(
+    aes(fill = ingrediente_activo),
+    alpha = 0.30,
+    position = "identity"
+  ) +
+  geom_line(
+    aes(color = ingrediente_activo),
+    linewidth = 0.9
+  ) +
+  geom_point(
+    aes(color = ingrediente_activo),
+    size = 2.5
+  ) +
+  geom_label(
+    data = etiquetas_facetas,
+    aes(x = x_pos, y = y_pos, label = etiqueta_panel),
+    hjust = 1,
+    vjust = 1,
+    size = 3.3,
+    fill = "white",
+    alpha = 0.85,
+    label.size = 0.25
+  ) +
+  scale_x_continuous(breaks = sort(unique(curvas_cr$tiempo))) +
+  facet_wrap(~ ingrediente_activo) +
+  labs(
+    x        = "Tiempo (horas)",
+    y        = "Crecimiento radial (mm)",
+    title    = "Curvas de progreso del crecimiento micelial y área bajo la curva",
+    subtitle = "Área sombreada: progreso en el tiempo. Letras distintas en AUDPC indican diferencias (Dunn, p < 0.05)"
+  ) +
+  theme_classic() +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold"),
+    strip.background = element_rect(fill = "gray95", color = NA),
+    strip.text = element_text(face = "bold")
+  )
+
+
+```
+
+**Interpretación de resultados:**
+*La prueba de Kruskal-Wallis aplicada al crecimiento radial acumulado confirma diferencias estadísticamente significativas entre los cinco tratamientos evaluados (p < 0.05). Los contrastes posteriores frente al testigo (mediana = 2235) muestran que todos los tratamientos difieren significativamente del control (p_adj_bh ≤ 0.00702): azufre mantiene el acumulado más cercano al testigo (1829), glyphosate (894) y oxamyl (504) reducen sustancialmente el crecimiento total, y Cinnamomum verum (0) produce inhibición completa durante todo el ensayo.*
+
+# ANALISIS NO PARAMETRICO PARA LA VARIABLE ESPORULACIÓN
+
+## 10. LLAMANDO DATOS DE ESPORULACIÓN
+
+```{r}
+#| label: setup-esporas
+#| message: false
+#| warning: false
+
+ruta_archivo <- "C:/Users/LAB. ENTOMOLOGICO/trichoderma-pesticide-compatibility/esporas_germinadas.xlsx"
+
+esp_raw <- read_excel(
+  path  = ruta_archivo,
+  sheet = 2
+)
+
+esp_clean <- esp_raw |>
+  rename(ingrediente_activo = ingredientes) |>
+  mutate(
+    ingrediente_activo = trimws(ingrediente_activo),
+    tiempo             = as.numeric(tiempo),
+    esporas_germinadas = as.numeric(esporas_germinadas)
+  ) |>
+  group_by(ingrediente_activo, tiempo) |>
+  slice_head(n = 10) |>
+  mutate(
+    replica            = row_number(),
+    id_unidad          = paste(ingrediente_activo, replica, sep = "_"),
+    ingrediente_activo = factor(
+      ingrediente_activo,
+      levels = c("testigo", "azufre", "glyphosate", "oxamyl", "Cinnamomum_verum")
+    ),
+    tiempo_fac         = factor(tiempo, levels = c(9, 12, 15, 18))
+  ) |>
+  ungroup()
+
+
+```
+
+## 11. RESUMEN DESCRIPTIVO (resumen_esp)
+
+
+```{r}
+#| label: resumen-esporas-np
+#| message: false
+#| warning: false
+
+resumen_esp <- esp_clean |>
+  group_by(ingrediente_activo, tiempo, tiempo_fac) |>
+  summarise(
+    n          = sum(!is.na(esporas_germinadas)),
+    mediana    = median(esporas_germinadas, na.rm = TRUE),
+    iqr        = IQR(esporas_germinadas, na.rm = TRUE),
+    q25        = quantile(esporas_germinadas, 0.25, na.rm = TRUE),
+    q75        = quantile(esporas_germinadas, 0.75, na.rm = TRUE),
+    minimo     = min(esporas_germinadas, na.rm = TRUE),
+    maximo     = max(esporas_germinadas, na.rm = TRUE),
+    .groups    = "drop"
+  )
+
+resumen_esp
+
+```
+
+## 12. DIAGNÓSTICO DE LOS SUPUESTOS (hora y tratamiento)
+
+```{r}
+#| label: diagnostico-esporas
+#| message: false
+#| warning: false
+
+diag_esp_tiempos <- esp_clean |>
+  group_by(tiempo) |>
+  group_map(~ {
+    mod_t <- aov(esporas_germinadas ~ ingrediente_activo, data = .x)
+    sw_t  <- shapiro.test(residuals(mod_t))
+    lev_t <- leveneTest(esporas_germinadas ~ ingrediente_activo, data = .x, center = median)
+
+    tibble(
+      tiempo            = .y$tiempo,
+      shapiro_W         = round(unname(sw_t$statistic), 4),
+      shapiro_p         = signif(sw_t$p.value, 4),
+      levene_F          = round(lev_t$`F value`[1], 4),
+      levene_p          = signif(lev_t$`Pr(>F)`[1], 4),
+      cumple_normalidad = sw_t$p.value > 0.05,
+      cumple_varianza   = lev_t$`Pr(>F)`[1] > 0.05
+    )
+  }) |>
+  list_rbind()
+
+mod_esp_global <- aov(esporas_germinadas ~ ingrediente_activo * tiempo_fac, data = esp_clean)
+sw_esp_global  <- shapiro.test(residuals(mod_esp_global))
+lev_esp_global <- leveneTest(esporas_germinadas ~ ingrediente_activo * tiempo_fac, data = esp_clean, center = median)
+
+diag_esp_global <- tibble(
+  modelo            = "esporas_germinadas ~ ingrediente_activo * tiempo_fac",
+  shapiro_W         = round(unname(sw_esp_global$statistic), 4),
+  shapiro_p         = signif(sw_esp_global$p.value, 4),
+  levene_F          = round(lev_esp_global$`F value`[1], 4),
+  levene_p          = signif(lev_esp_global$`Pr(>F)`[1], 4),
+  cumple_normalidad = sw_esp_global$p.value > 0.05,
+  cumple_varianza   = lev_esp_global$`Pr(>F)`[1] > 0.05
+)
+
+diag_esp_tiempos
+diag_esp_global
+
+```
+**Interpretacion del diagnóstico:**
+*Los diagnósticos de supuestos evidencian que esporas_germinadas incumple tanto la normalidad de Shapiro-Wilk como la homocedasticidad de Levene en todas las horas evaluadas (9, 12, 15 y 18 h) y en el modelo global (p < 0.05). Este comportamiento responde a la naturaleza acotada de la variable, la asimetría propia de la curva de germinación y la presencia de valores fijos en los extremos (como la saturación en 100 o el estancamiento en 1). En consecuencia, se descarta el análisis paramétrico clásico y se justifica el uso de pruebas no paramétricas basadas en rangos.
+*
+
+
+## 13. COMPARACIÓN DE CADA TRATAMIENTO VS TESTIGO (comp_esp_vs_testigo)
+
+```{r}
+#| label: wilcoxon-esporas-vs-testigo
+#| message: false
+#| warning: false
+
+tratamientos_activos_esp <- setdiff(levels(esp_clean$ingrediente_activo), "testigo")
+
+comp_esp_vs_testigo <- esp_clean |>
+  group_by(tiempo) |>
+  group_map(~ {
+    datos_hora <- .x
+    vals_testigo <- datos_hora |>
+      filter(ingrediente_activo == "testigo") |>
+      pull(esporas_germinadas)
+
+    map_dfr(tratamientos_activos_esp, function(trat) {
+      vals_trat <- datos_hora |>
+        filter(ingrediente_activo == trat) |>
+        pull(esporas_germinadas)
+
+      wt <- suppressWarnings(
+        wilcox.test(vals_trat, vals_testigo, exact = FALSE)
+      )
+
+      tibble(
+        tiempo          = .y$tiempo,
+        tratamiento     = trat,
+        mediana_trat    = median(vals_trat, na.rm = TRUE),
+        iqr_trat        = IQR(vals_trat, na.rm = TRUE),
+        mediana_testigo = median(vals_testigo, na.rm = TRUE),
+        iqr_testigo     = IQR(vals_testigo, na.rm = TRUE),
+        dif_medianas    = mediana_trat - mediana_testigo,
+        W_stat          = unname(wt$statistic),
+        p_crudo         = wt$p.value
+      )
+    }) |>
+      mutate(
+        p_adj_bh   = p.adjust(p_crudo, method = "BH"),
+        p_adj_holm = p.adjust(p_crudo, method = "holm"),
+        sig_bh     = ifelse(!is.na(p_adj_bh) & p_adj_bh < 0.05, "Sí", "No")
+      )
+  }) |>
+  list_rbind()
+
+comp_esp_vs_testigo
+
+# Medias e IQR frente al restigo
+# Preparar datos de tratamientos + asteriscos de significancia (BH)
+plot_esp_med <- comp_esp_vs_testigo |>
+  mutate(
+    q25_trat = pmax(0, mediana_trat - iqr_trat / 2),
+    q75_trat = mediana_trat + iqr_trat / 2,
+    asterisco = case_when(
+      is.na(p_adj_bh) ~ "",
+      p_adj_bh < 0.001 ~ "***",
+      p_adj_bh < 0.01  ~ "**",
+      p_adj_bh < 0.05  ~ "*",
+      TRUE             ~ "ns"
+    ),
+    y_sig = q75_trat + 2.5
+  )
+
+# Tabla auxiliar con la mediana del testigo en cada hora
+ref_testigo <- comp_esp_vs_testigo |>
+  distinct(tiempo, mediana_testigo)
+
+ggplot(plot_esp_med, aes(x = factor(tiempo), y = mediana_trat, color = tratamiento, group = tratamiento)) +
+  geom_line(
+    data = ref_testigo,
+    aes(x = factor(tiempo), y = mediana_testigo, group = 1),
+    inherit.aes = FALSE,
+    linetype = "dashed",
+    linewidth = 0.9,
+    color = "gray35"
+  ) +
+  geom_point(
+    data = ref_testigo,
+    aes(x = factor(tiempo), y = mediana_testigo),
+    inherit.aes = FALSE,
+    shape = 18,
+    size = 3,
+    color = "gray35"
+  ) +
+  geom_line(linewidth = 0.85, position = position_dodge(width = 0.35)) +
+  geom_point(size = 2.6, position = position_dodge(width = 0.35)) +
+  geom_errorbar(
+    aes(ymin = q25_trat, ymax = q75_trat),
+    width = 0.18,
+    position = position_dodge(width = 0.35)
+  ) +
+  geom_text(
+    aes(y = y_sig, label = asterisco),
+    position = position_dodge(width = 0.35),
+    vjust = 0,
+    size = 3.5,
+    fontface = "bold",
+    show.legend = FALSE
+  ) +
+  labs(
+    x        = "Tiempo (horas)",
+    y        = "Esporas germinadas (mediana)",
+    color    = "Tratamiento",
+    title    = "Germinación de esporas en el tiempo frente al testigo",
+    subtitle = "Línea gris punteada: mediana del testigo. Asteriscos: comparación vs. testigo (BH: * p<0.05, ** p<0.01, *** p<0.001)"
+  ) +
+  theme_classic() +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "bold")
+  )
+# Diferencia de medias respecto al restigo
+
+plot_dif_esp <- comp_esp_vs_testigo |>
+  mutate(
+    asterisco = case_when(
+      is.na(p_adj_bh) ~ "",
+      p_adj_bh < 0.001 ~ "***",
+      p_adj_bh < 0.01  ~ "**",
+      p_adj_bh < 0.05  ~ "*",
+      TRUE             ~ "ns"
+    ),
+    y_etq = ifelse(dif_medianas >= 0, dif_medianas + 3, dif_medianas - 5)
+  )
+
+ggplot(plot_dif_esp, aes(x = factor(tiempo), y = dif_medianas, fill = tratamiento)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray40") +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(
+    aes(y = y_etq, label = asterisco),
+    position = position_dodge(width = 0.8),
+    size = 3.5,
+    fontface = "bold"
+  ) +
+  labs(
+    x        = "Tiempo (horas)",
+    y        = "Diferencia de medianas (Tratamiento − Testigo)",
+    fill     = "Tratamiento",
+    title    = "Efecto de cada tratamiento respecto al testigo en el tiempo",
+    subtitle = "Valores negativos indican menor germinación que el testigo (* p<0.05, ** p<0.01, *** p<0.001, ajuste BH)"
+  ) +
+  theme_classic() +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "bold")
+  )
+
+
+```
+**Interpretación del resultado:** *Las comparaciones pareadas de Wilcoxon frente al control en esporas_germinadas evidencian respuestas temporales diferenciadas según el ingrediente activo. A las 9 h, azufre, glyphosate y oxamyl presentan medianas superiores al testigo (1), mientras Cinnamomum verum permanece inalterado en 1. A las 12 h, oxamyl muestra el mayor avance (40 vs. 23.5) y Cinnamomum verum mantiene su inhibición (1). A las 15 h, azufre supera ligeramente al control (97 vs. 92) y Cinnamomum verum persiste en 1. A las 18 h, testigo y azufre saturan en 100, mientras glyphosate (94), oxamyl (96) y Cinnamomum verum (1) quedan por debajo.*
+
+
+## 14. COMPARACION GLOBAL POR CADA TIMEPO USANDO KRUSKAL-WALLIS
+
+
+```{r}
+#| label: kruskal-esporas-tiempo
+#| message: false
+#| warning: false
+
+res_esp_kw_tiempo <- esp_clean |>
+  group_by(tiempo) |>
+  group_map(~ {
+    kw_t <- kruskal.test(esporas_germinadas ~ ingrediente_activo, data = .x)
+
+    tibble(
+      tiempo        = .y$tiempo,
+      kw_chi2       = round(unname(kw_t$statistic), 4),
+      gl            = unname(kw_t$parameter),
+      p_valor       = signif(kw_t$p.value, 4),
+      significativo = kw_t$p.value < 0.05
+    )
+  }) |>
+  list_rbind()
+
+res_esp_kw_tiempo
+
+# Prueba de Dunn por cada tiempo en esp_clean
+dunn_esp_tiempo <- esp_clean |>
+  group_by(tiempo) |>
+  dunn_test(esporas_germinadas ~ ingrediente_activo, p.adjust.method = "holm") |>
+  ungroup()
+
+
+# Convertir p.adj en letras dentro de cada tiempo
+letras_esp_tiempo <- dunn_esp_tiempo |>
+  group_by(tiempo) |>
+  group_map(~ {
+    # Limpiar posibles guiones en nombres de ingredientes para multcompLetters
+    g1 <- gsub("-", "_", .x$group1)
+    g2 <- gsub("-", "_", .x$group2)
+    p_vec <- setNames(.x$p.adj, paste(g1, g2, sep = "-"))
+
+    letras <- multcompLetters(p_vec, threshold = 0.05)$Letters
+
+    tibble(
+      tiempo             = .y$tiempo,
+      ingrediente_activo = names(letras),
+      letra              = unname(letras)
+    )
+  }) |>
+  list_rbind()
+
+# Resumir mediana e IQR y unir letras
+resumen_esp <- esp_clean |>
+  mutate(ingrediente_activo = gsub("-", "_", ingrediente_activo)) |>
+  group_by(tiempo, ingrediente_activo) |>
+  summarise(
+    mediana = median(esporas_germinadas, na.rm = TRUE),
+    q25     = quantile(esporas_germinadas, 0.25, na.rm = TRUE),
+    q75     = quantile(esporas_germinadas, 0.75, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  left_join(letras_esp_tiempo, by = c("tiempo", "ingrediente_activo")) |>
+  mutate(
+    tiempo_fac = factor(tiempo, levels = sort(unique(tiempo))),
+    margen_y   = max(q75, na.rm = TRUE) * 0.04,
+    y_letra    = q75 + margen_y
+  )
+
+# Gráfico de barras agrupadas con mediana, IQR y letras de Dunn
+ggplot(
+  resumen_esp,
+  aes(x = tiempo_fac, y = mediana, fill = ingrediente_activo)
+) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_errorbar(
+    aes(ymin = q25, ymax = q75),
+    position = position_dodge(width = 0.8),
+    width = 0.2
+  ) +
+  geom_text(
+    aes(y = y_letra, label = letra),
+    position = position_dodge(width = 0.8),
+    vjust = 0,
+    size = 3.6,
+    fontface = "bold"
+  ) +
+  labs(
+    x        = "Tiempo (horas)",
+    y        = "Esporas germinadas",
+    fill     = "Ingrediente activo",
+    title    = "Germinación de esporas por tratamiento en el tiempo",
+    subtitle = "Mediana y rango intercuartílico (Q25–Q75). Letras distintas dentro de cada tiempo: Dunn (p < 0.05)"
+  ) +
+  expand_limits(y = max(resumen_esp$y_letra, na.rm = TRUE) * 1.1) +
+  theme_classic() +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "bold")
+  )
+
+
+```
+**Interpretación de resultado segun Kruscal-Wallis:**
+*Las pruebas de Kruskal-Wallis por hora en esporas_germinadas evidencian diferencias estadísticamente significativas entre los cinco tratamientos a las 9 h ($\chi^2 = 41.9$, $p = 1.74 \times 10^{-8}$), 12 h ($\chi^2 = 37.7$, $p = 1.32 \times 10^{-7}$), 15 h ($\chi^2 = 39.1$, $p = 6.52 \times 10^{-8}$) y 18 h ($\chi^2 = 44.4$, $p = 5.27 \times 10^{-9}$), con 4 grados de libertad en todos los casos. Este resultado global confirma que el ingrediente activo influye en la germinación en cada momento evaluado, pero requiere contrastes posteriores frente al testigo para identificar qué tratamientos específicos difieren del control y en qué dirección.*
