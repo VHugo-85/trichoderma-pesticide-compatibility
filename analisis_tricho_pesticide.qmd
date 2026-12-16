@@ -1,6 +1,6 @@
 ---
-title: "Compativilidad de *Trihoderma* spp. a diferentes plaguicidas"
-subtitle: "Respuesta en el crecimiento radial y la esporulación de Trochoderma a diferentes plaguicidas"
+title: "Compativilidad de *Trichoderma* spp. a diferentes plaguicidas"
+subtitle: "Respuesta en el crecimiento radial y la esporulación de *Trichoderma* a diferentes plaguicidas"
 author: "Víctor Hugo Rodríguez Salguera"
 date: last-modified
 lang: es
